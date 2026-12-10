@@ -40,6 +40,10 @@ const festivalConfig = {
     // el fondo (ver paintIllustratedBackdrop) para que no se note la
     // diferencia.
     'custom-building': { label: 'EDIFICIO', color: '#cbb28c', icon: 'building', defaultLen: 15, defaultWid: 10 },
+    // Carpa iglú poligonal (Global Tendas, 30m de ancho): en 2D solo la
+    // huella sombreada con borde discontinuo; en 3D la estructura real de
+    // arcos (ver createIglooTentModel en view3d.js). Largo variable.
+    'tent-igloo': { label: 'CARPA IGLÚ', color: '#5d6d7e', icon: 'tent', defaultLen: 60, defaultWid: 30 },
     'zone-vip': { label: 'ZONA VIP', color: '#f1c40f', icon: 'star', defaultLen: 20, defaultWid: 20 },
     'zone-camping': { label: 'ZONA ACAMPADA', color: '#27ae60', icon: 'tent', defaultLen: 30, defaultWid: 30 },
     'zone-parking': { label: 'ZONA PARKING', color: '#3498db', icon: 'parking', defaultLen: 40, defaultWid: 40 }
@@ -1316,7 +1320,23 @@ function updateElementShape(element, updateLabel = false, onlyLabel = false) {
             }));
         }
 	}
+    applyTentFootprintStyle(element);
     updateStats();
+}
+
+// Carpa: huella sombreada y borde discontinuo, visible también en el Mapa
+// Ilustrado (ahí el resto de rectángulos se vuelven transparentes), para
+// que siempre se sepa que en esa zona hay carpa.
+function applyTentFootprintStyle(element) {
+    if (!element || element.type !== 'tent-igloo' || !element.rectangle) return;
+    element.rectangle.setStyle({
+        color: element.color || '#5d6d7e',
+        fillColor: element.color || '#5d6d7e',
+        fillOpacity: 0.22,
+        weight: 2,
+        opacity: 0.9,
+        dashArray: '8, 6'
+    });
 }
 
 function updateStats() {
@@ -1448,7 +1468,7 @@ function setupElementEvents() {
                 'wc': 'signal-wc', 'fence': 'fence', 'panic-fence': 'panic-fence', 'custom': 'generator',
                 'parking': 'signal-parking', 'disabled': 'signal-disabled', 'noparking': 'signal-no-parking',
                 'exit': 'signal-exit', 'no-entry': 'signal-no-entry', 'security': 'security', 'access-control': 'access-control', 'entrance': 'entrance',
-                'dressing-room': 'dressing-room'
+                'dressing-room': 'dressing-room', 'tent': 'tent-igloo'
             };
 			if (elemType) { elemType.value = mapIconToType[this.dataset.icon]; elemType.dispatchEvent(new Event('change')); }
 		};

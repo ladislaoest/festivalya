@@ -503,6 +503,7 @@ function generate3DViewInner(style) {
 	const rect = canvas.getBoundingClientRect();
 	setupElementDragging(canvas);
 	setupTourButton();
+	setupTentInteriorControls();
 	hide3DErrorBanner();
 	// La rejilla de elevación real es de la ubicación/tamaño de plano
 	// anteriores: se descarta para no aplicar datos de otro sitio mientras
@@ -915,6 +916,7 @@ function generate3DViewInner(style) {
 			if (tourActive) {
 				updateTour();
 			} else {
+				updateTentWalk();
 				threeControls.update();
 			}
 			updateSecurityPatrols();
@@ -1251,6 +1253,7 @@ function buildTourKeyframes() {
 }
 
 function startTour() {
+	if (tentInterior) exitTentInterior();
 	if (!threeScene || !threeCamera || !threeControls) return;
 	const keyframes = buildTourKeyframes();
 	if (!keyframes.length) return;
@@ -1405,6 +1408,9 @@ function setupElementDragging(canvas) {
 
 	canvas.addEventListener('pointerdown', (ev) => {
 		if (!threeScene || !threeCamera) return;
+		// Dentro de la carpa no se arrastran elementos: cualquier toque
+		// caería sobre la propia lona y movería la carpa entera.
+		if (tentInterior) return;
 		updatePointerNDC(ev);
 		dragRaycaster.setFromCamera(dragPointerNDC, threeCamera);
 		const hits = dragRaycaster.intersectObjects(threeScene.children, true);
@@ -1583,6 +1589,8 @@ function drawElements(elements, threeScene) {
             // Mismo "pelele" fijo que el vigilante sin recorrido, pero en
             // azul -no patrulla, se queda siempre en el punto donde se coloca.
             obj3d = createSecurityFigure(new THREE.Vector3(pos.x, groundY, pos.z), element.rotation, threeScene, 0x3498db);
+        } else if (element.type === 'tent-igloo') {
+            obj3d = createIglooTentModel(new THREE.Vector3(pos.x, groundY, pos.z), element, threeScene);
         } else if (element.type === 'dressing-room') {
             obj3d = createDressingRoomModel(new THREE.Vector3(pos.x, groundY, pos.z), element, threeScene);
         } else if (element.type === 'entrance') {
@@ -1613,7 +1621,8 @@ function drawElements(elements, threeScene) {
             // pequeña que la de un elemento grande (escenario, zonas...).
             label = create3DLabel(element.name, new THREE.Vector3(pos.x, groundY + SECURITY_FIGURE_HEIGHT + 0.3, pos.z), threeScene, [3, 1.5]);
         } else if (element.type !== 'fence' && element.type !== 'panic-fence') {
-            label = create3DLabel(element.name, new THREE.Vector3(pos.x, groundY + 8, pos.z), threeScene);
+            const labelH = element.type === 'tent-igloo' ? 18 : 8;
+            label = create3DLabel(element.name, new THREE.Vector3(pos.x, groundY + labelH, pos.z), threeScene);
         }
 
         // Referencias para poder pinchar y arrastrar el elemento en 3D
@@ -1629,6 +1638,10 @@ function drawElements(elements, threeScene) {
 		skipped.push(element);
 	  }
 	});
+
+	tentInterior = null;
+	tentElements3D = elements.filter(e => e.type === 'tent-igloo' && e._threeObj);
+	updateTentInteriorUI();
 
 	if (skipped.length) {
 		const names = skipped.map(e => (e && e.name) || (e && e.type) || '?').join(', ');
@@ -2168,4 +2181,252 @@ function createGeometricElement(element, pos, scene, groundY = 0) {
 	group.rotation.y = -((element.rotation || 0) * Math.PI) / 180;
 	scene.add(group);
 	return group;
+}
+
+
+// --- CARPA IGLÚ POLIGONAL (Global Tendas, 30m) ---
+// Perfil del arco sacado del plano "TENDA IGLO POLIGONAL 30m": 8 tramos de
+// 5,91m con 157,5º entre tramos (giro de 22,5º en cada nudo). Medio arco,
+// del pie al centro, en (distancia al eje, altura): sale 30,3m de ancho
+// y ~15,15m de alto al eje de la viga, como el plano (30,34m / 15,3m).
+const TENT_IGLOO_HALF_PROFILE = (() => {
+	const seg = 5.91;
+	const angles = [78.75, 56.25, 33.75, 11.25];
+	const pts = [];
+	let z = 0, y = 0;
+	angles.forEach(a => {
+		z += seg * Math.cos(a * Math.PI / 180);
+		y += seg * Math.sin(a * Math.PI / 180);
+	});
+	const half = z; // ~15.15
+	pts.push([half, 0]);
+	z = half; y = 0;
+	angles.forEach(a => {
+		z -= seg * Math.cos(a * Math.PI / 180);
+		y += seg * Math.sin(a * Math.PI / 180);
+		pts.push([Math.max(0, z), y]);
+	});
+	return pts; // 5 puntos: pie -> cumbrera
+})();
+const TENT_IGLOO_BAY_M = 5; // separación entre arcos (supuesta, no viene en el plano)
+
+function tentIglooProfile(width) {
+	const half = TENT_IGLOO_HALF_PROFILE;
+	const sx = (width / 2) / half[0][0];
+	const left = half.map(([z, y]) => [-z * sx, y]);
+	const right = half.slice(0, -1).reverse().map(([z, y]) => [z * sx, y]);
+	return left.concat(right); // 9 puntos de pie a pie
+}
+
+function createIglooTentModel(pos, element, scene) {
+	const group = new THREE.Group();
+	const length = Math.max(2, element.length || 60);
+	const width = Math.max(4, element.width || 30);
+	const profile = tentIglooProfile(width);
+
+	const alumMat = new THREE.MeshStandardMaterial({ color: 0xb8bec4, metalness: 0.6, roughness: 0.4 });
+	const canvasMat = new THREE.MeshStandardMaterial({
+		color: 0xf7f7f2, roughness: 0.9, side: THREE.DoubleSide,
+		transparent: true, opacity: 0.88, depthWrite: false
+	});
+
+	// Arcos (vigas 285x111) cada ~5m a lo largo de "length" (eje X local).
+	const bays = Math.max(1, Math.round(length / TENT_IGLOO_BAY_M));
+	const segGeoms = [];
+	for (let i = 0; i < profile.length - 1; i++) {
+		const [z1, y1] = profile[i], [z2, y2] = profile[i + 1];
+		const dz = z2 - z1, dy = y2 - y1;
+		const len = Math.hypot(dz, dy);
+		segGeoms.push({ geom: new THREE.BoxGeometry(0.111, len, 0.285), mz: (z1 + z2) / 2, my: (y1 + y2) / 2, rot: Math.atan2(dz, dy) });
+	}
+	for (let b = 0; b <= bays; b++) {
+		const x = -length / 2 + (length * b) / bays;
+		segGeoms.forEach(sg => {
+			const beam = new THREE.Mesh(sg.geom, alumMat);
+			beam.position.set(x, sg.my, sg.mz);
+			beam.rotation.x = sg.rot;
+			group.add(beam);
+		});
+		[profile[0], profile[profile.length - 1]].forEach(([z]) => {
+			const plate = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.05, 0.5), alumMat);
+			plate.position.set(x, 0.025, z);
+			group.add(plate);
+		});
+	}
+
+	// Correas a lo largo de la carpa en cada nudo del arco (salvo los pies).
+	const purlinGeom = new THREE.CylinderGeometry(0.05, 0.05, length, 6);
+	for (let i = 1; i < profile.length - 1; i++) {
+		const purlin = new THREE.Mesh(purlinGeom, alumMat);
+		purlin.rotation.z = Math.PI / 2;
+		purlin.position.set(0, profile[i][1], profile[i][0]);
+		group.add(purlin);
+	}
+
+	// Lona: por fuera de las vigas, frontales abiertos.
+	const centerY = profile[4][1] * 0.35;
+	const skin = profile.map(([z, y]) => {
+		if (y === 0) return [z + Math.sign(z) * 0.18, 0];
+		const dz = z, dy = y - centerY, d = Math.hypot(dz, dy) || 1;
+		return [z + (dz / d) * 0.18, y + (dy / d) * 0.18];
+	});
+	const verts = [];
+	const x0 = -length / 2, x1 = length / 2;
+	for (let i = 0; i < skin.length - 1; i++) {
+		const [za, ya] = skin[i], [zb, yb] = skin[i + 1];
+		verts.push(x0, ya, za, x1, ya, za, x1, yb, zb);
+		verts.push(x0, ya, za, x1, yb, zb, x0, yb, zb);
+	}
+	const skinGeom = new THREE.BufferGeometry();
+	skinGeom.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+	skinGeom.computeVertexNormals();
+	const membrane = new THREE.Mesh(skinGeom, canvasMat);
+	membrane.renderOrder = 1;
+	group.add(membrane);
+
+	group.userData.tentLength = length;
+	group.userData.tentWidth = width;
+	group.position.copy(pos);
+	group.rotation.y = -((element.rotation || 0) * Math.PI) / 180;
+	scene.add(group);
+	return group;
+}
+
+// --- Vista desde dentro de la carpa ---
+// Cámara a altura de persona en el centro de la carpa; arrastrar mira
+// alrededor (como Street View) y con ▲/▼ o W/S/flechas se camina a lo
+// largo. "Salir" devuelve la cámara a donde estaba.
+let tentInterior = null;
+let tentElements3D = [];
+const tentWalkKeys = new Set();
+let tentWalkHold = 0; // +1 avanzando / -1 retrocediendo (botones táctiles)
+const TENT_EYE_HEIGHT = 1.7;
+const TENT_WALK_MPS = 4;
+
+function setupTentInteriorControls() {
+	const btn = document.getElementById('tent-3d-btn');
+	if (!btn || btn.dataset.tentHandlerBound) return;
+	btn.dataset.tentHandlerBound = '1';
+	btn.addEventListener('click', () => {
+		if (tentInterior) exitTentInterior();
+		else if (tentElements3D.length) enterTentInterior(tentElements3D[0]);
+	});
+	const bindHold = (id, dir) => {
+		const b = document.getElementById(id);
+		if (!b) return;
+		const stop = () => { tentWalkHold = 0; };
+		b.addEventListener('pointerdown', (e) => { e.preventDefault(); tentWalkHold = dir; });
+		b.addEventListener('pointerup', stop);
+		b.addEventListener('pointerleave', stop);
+		b.addEventListener('pointercancel', stop);
+	};
+	bindHold('tent-3d-fwd-btn', 1);
+	bindHold('tent-3d-back-btn', -1);
+	const walkKeys = ['w', 's', 'a', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'];
+	window.addEventListener('keydown', (e) => {
+		if (!tentInterior) return;
+		const t = e.target && e.target.tagName;
+		if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') return;
+		const k = e.key.toLowerCase();
+		if (walkKeys.includes(k)) { tentWalkKeys.add(k); e.preventDefault(); }
+		if (k === 'escape') exitTentInterior();
+	});
+	window.addEventListener('keyup', (e) => tentWalkKeys.delete(e.key.toLowerCase()));
+	window.addEventListener('blur', () => { tentWalkKeys.clear(); tentWalkHold = 0; });
+}
+
+function updateTentInteriorUI() {
+	const btn = document.getElementById('tent-3d-btn');
+	const fwd = document.getElementById('tent-3d-fwd-btn');
+	const back = document.getElementById('tent-3d-back-btn');
+	const hasTent = tentElements3D.length > 0;
+	if (btn) {
+		btn.style.display = hasTent ? '' : 'none';
+		btn.textContent = tentInterior ? '🚪 Salir de la carpa' : '⛺ Ver dentro de la carpa';
+	}
+	if (fwd) fwd.style.display = tentInterior ? '' : 'none';
+	if (back) back.style.display = tentInterior ? '' : 'none';
+}
+
+function enterTentInterior(element) {
+	const group = element && element._threeObj;
+	if (!group || !threeCamera || !threeControls) return;
+	if (tourActive) stopTour();
+	const c = threeControls;
+	tentInterior = {
+		group,
+		saved: {
+			pos: threeCamera.position.clone(), target: c.target.clone(),
+			enableZoom: c.enableZoom, enablePan: c.enablePan, rotateSpeed: c.rotateSpeed,
+			minPolarAngle: c.minPolarAngle, maxPolarAngle: c.maxPolarAngle,
+			minDistance: c.minDistance, maxDistance: c.maxDistance
+		}
+	};
+	group.updateMatrixWorld(true);
+	const eye = group.localToWorld(new THREE.Vector3(0, TENT_EYE_HEIGHT, 0));
+	const look = group.localToWorld(new THREE.Vector3(0.5, TENT_EYE_HEIGHT + 0.08, 0));
+	// La cámara gira alrededor de un punto a medio metro delante: en la
+	// práctica es "mirar alrededor" desde dentro, sin salir de la carpa.
+	threeCamera.position.copy(eye);
+	c.target.copy(look);
+	c.enableZoom = false;
+	c.enablePan = false;
+	c.rotateSpeed = -0.35;
+	c.minDistance = 0;
+	c.maxDistance = Infinity;
+	c.minPolarAngle = 0.15;
+	c.maxPolarAngle = Math.PI - 0.15;
+	c.update();
+	updateTentInteriorUI();
+}
+
+function exitTentInterior() {
+	if (!tentInterior) return;
+	const s = tentInterior.saved, c = threeControls;
+	tentInterior = null;
+	tentWalkKeys.clear();
+	tentWalkHold = 0;
+	if (c && threeCamera) {
+		threeCamera.position.copy(s.pos);
+		c.target.copy(s.target);
+		c.enableZoom = s.enableZoom; c.enablePan = s.enablePan; c.rotateSpeed = s.rotateSpeed;
+		c.minPolarAngle = s.minPolarAngle; c.maxPolarAngle = s.maxPolarAngle;
+		c.minDistance = s.minDistance; c.maxDistance = s.maxDistance;
+		c.update();
+	}
+	updateTentInteriorUI();
+}
+
+let tentWalkLastT = 0;
+function updateTentWalk() {
+	const now = performance.now();
+	const dt = Math.min(0.1, (now - tentWalkLastT) / 1000);
+	tentWalkLastT = now;
+	if (!tentInterior || !threeCamera || !threeControls) return;
+	let fwd = tentWalkHold, side = 0;
+	if (tentWalkKeys.has('w') || tentWalkKeys.has('arrowup')) fwd += 1;
+	if (tentWalkKeys.has('s') || tentWalkKeys.has('arrowdown')) fwd -= 1;
+	if (tentWalkKeys.has('d') || tentWalkKeys.has('arrowright')) side += 1;
+	if (tentWalkKeys.has('a') || tentWalkKeys.has('arrowleft')) side -= 1;
+	if (!fwd && !side) return;
+	const dir = new THREE.Vector3().subVectors(threeControls.target, threeCamera.position);
+	dir.y = 0;
+	if (dir.lengthSq() < 1e-6) return;
+	dir.normalize();
+	const right = new THREE.Vector3(-dir.z, 0, dir.x);
+	const move = dir.multiplyScalar(fwd).add(right.multiplyScalar(side)).multiplyScalar(TENT_WALK_MPS * dt);
+	// Se limita al interior (con margen en los laterales); por los
+	// frontales abiertos se puede salir unos metros.
+	const g = tentInterior.group;
+	const local = g.worldToLocal(threeCamera.position.clone().add(move));
+	const halfL = g.userData.tentLength / 2 + 8;
+	const halfW = g.userData.tentWidth / 2 - 1.5;
+	local.x = Math.max(-halfL, Math.min(halfL, local.x));
+	local.z = Math.max(-halfW, Math.min(halfW, local.z));
+	local.y = TENT_EYE_HEIGHT;
+	const newPos = g.localToWorld(local);
+	const delta = newPos.sub(threeCamera.position);
+	delta.y = 0;
+	threeCamera.position.add(delta);
+	threeControls.target.add(delta);
 }

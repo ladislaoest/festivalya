@@ -1621,7 +1621,7 @@ function drawElements(elements, threeScene) {
             // pequeña que la de un elemento grande (escenario, zonas...).
             label = create3DLabel(element.name, new THREE.Vector3(pos.x, groundY + SECURITY_FIGURE_HEIGHT + 0.3, pos.z), threeScene, [3, 1.5]);
         } else if (element.type !== 'fence' && element.type !== 'panic-fence') {
-            const labelH = element.type === 'tent-igloo' ? 18 : 8;
+            const labelH = element.type === 'tent-igloo' ? 18 : (element.type === 'main-stage' ? 14 : 8);
             label = create3DLabel(element.name, new THREE.Vector3(pos.x, groundY + labelH, pos.z), threeScene);
         }
 
@@ -1687,42 +1687,115 @@ function create3DLabel(text, position, scene, size = [10, 5]) {
 // ~125MB que no cabe en el repo (límite de GitHub) y por tanto nunca
 // llegaba a cargar en producción: solo se veía la etiqueta flotante.
 function createStageModel(pos, element, scene) {
+	// Escenario "ground support": 4 torres de truss de celosía con parrilla
+	// arriba, techo negro, pantalla LED al fondo con el rótulo ESCENARIO,
+	// altavoces colgados a cada lado y escalera de acceso por un lateral.
 	const group = new THREE.Group();
-	const length = element.length || 20;
-	const depth = element.width || 10;
-	const deckHeight = 1.1;
+	const L = element.length || 22;
+	const D = element.width || 10;
+	const h = 1.5;   // altura de tarima
+	const H = Math.min(10, Math.max(6, D * 0.9)); // altura de torres sobre tarima
+	const black = new THREE.MeshStandardMaterial({ color: 0x1a1a1a });
+	const addBox = (w, hh, d, mat, x, y, z) => {
+		const m = new THREE.Mesh(new THREE.BoxGeometry(w, hh, d), mat);
+		m.position.set(x, y, z);
+		group.add(m);
+		return m;
+	};
 
-	const deck = new THREE.Mesh(
-		new THREE.BoxGeometry(length, deckHeight, depth),
-		new THREE.MeshStandardMaterial({ color: 0x1c1c1c })
-	);
-	deck.position.set(0, deckHeight / 2, 0);
-	group.add(deck);
+	// Tarima
+	addBox(L, h, D, new THREE.MeshStandardMaterial({ color: 0x202020 }), 0, h / 2, 0);
+	addBox(L + 0.05, 0.12, D + 0.05, new THREE.MeshStandardMaterial({ color: 0x111111 }), 0, h - 0.06, 0);
 
-	const backdropHeight = Math.max(4, depth * 0.6);
-	const backdrop = new THREE.Mesh(
-		new THREE.BoxGeometry(length * 0.92, backdropHeight, 0.3),
-		new THREE.MeshStandardMaterial({ color: element.color || 0x27ae60 })
-	);
-	backdrop.position.set(0, deckHeight + backdropHeight / 2, -depth / 2 + 0.3);
-	group.add(backdrop);
+	// Escalera lateral (lado derecho, hacia la parte de atrás)
+	const steps = 5, stepRun = 0.35, stairW = 1.4;
+	const stairMat = new THREE.MeshStandardMaterial({ color: 0x333333 });
+	const stairZ = -D / 4;
+	for (let i = 0; i < steps; i++) {
+		const stepH = h * (steps - i) / steps;
+		addBox(stepRun, stepH, stairW, stairMat, L / 2 + stepRun * (i + 0.5), stepH / 2, stairZ);
+	}
 
-	const trussMat = new THREE.MeshStandardMaterial({ color: 0x333333 });
-	const towerHeight = backdropHeight + 3;
-	[-1, 1].forEach(side => {
-		const tower = new THREE.Mesh(new THREE.BoxGeometry(0.5, towerHeight, 0.5), trussMat);
-		tower.position.set(side * (length / 2 - 0.6), deckHeight + towerHeight / 2, -depth / 2 + 0.3);
-		group.add(tower);
+	// Torres y parrilla de truss
+	const xs = [-L / 2 + 0.3, L / 2 - 0.3], zs = [-D / 2 + 0.3, D / 2 - 0.3];
+	xs.forEach(x => zs.forEach(z => stageTruss(group, new THREE.Vector3(x, h, z), new THREE.Vector3(x, h + H, z))));
+	xs.forEach(x => stageTruss(group, new THREE.Vector3(x, h + H, zs[0]), new THREE.Vector3(x, h + H, zs[1])));
+	zs.forEach(z => stageTruss(group, new THREE.Vector3(xs[0], h + H, z), new THREE.Vector3(xs[1], h + H, z)));
+
+	// Techo
+	const roof = new THREE.Mesh(new THREE.BoxGeometry(L + 0.6, 0.08, D + 0.6), black);
+	roof.position.set(0, h + H + 0.6, 0);
+	roof.rotation.x = -0.05;
+	group.add(roof);
+
+	// Fondo negro + pantalla LED
+	addBox(L, H, 0.1, new THREE.MeshStandardMaterial({ color: 0x0c0c0c }), 0, h + H / 2, -D / 2 + 0.2);
+	const ledW = L * 0.6, ledH = Math.min(5, H * 0.55);
+	const c = document.createElement('canvas');
+	c.width = 512; c.height = 256;
+	const ctx = c.getContext('2d');
+	const gr = ctx.createLinearGradient(0, 0, 512, 256);
+	gr.addColorStop(0, '#7b2ff7');
+	gr.addColorStop(1, '#f107a3');
+	ctx.fillStyle = gr;
+	ctx.fillRect(0, 0, 512, 256);
+	ctx.fillStyle = 'rgba(255,255,255,0.92)';
+	ctx.font = 'bold 64px sans-serif';
+	ctx.textAlign = 'center';
+	ctx.textBaseline = 'middle';
+	ctx.fillText('ESCENARIO', 256, 128);
+	const led = new THREE.Mesh(new THREE.PlaneGeometry(ledW, ledH), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c) }));
+	led.position.set(0, h + 0.8 + ledH / 2 + (H - ledH) * 0.25, -D / 2 + 0.3);
+	group.add(led);
+
+	// Altavoces colgados (line array) en torres a cada lado del frente
+	const paMat = new THREE.MeshStandardMaterial({ color: 0x151515 });
+	[-L / 2 - 0.8, L / 2 + 0.8].forEach(x => {
+		stageTruss(group, new THREE.Vector3(x, 0, D / 2 - 1), new THREE.Vector3(x, h + H, D / 2 - 1), 0.3);
+		for (let i = 0; i < 6; i++) {
+			const box = addBox(0.9, 0.35, 0.6, paMat, x, h + H - 0.5 - i * 0.37, D / 2 - 0.4);
+			box.rotation.x = i * 0.05;
+		}
 	});
-
-	const beam = new THREE.Mesh(new THREE.BoxGeometry(length - 0.6, 0.5, 0.5), trussMat);
-	beam.position.set(0, deckHeight + towerHeight, -depth / 2 + 0.3);
-	group.add(beam);
 
 	group.position.copy(pos);
 	group.rotation.y = -((element.rotation || 0) * Math.PI) / 180;
 	scene.add(group);
 	return group;
+}
+
+// Tramo de truss cuadrado de celosía (4 cordones + diagonales) entre a y b.
+const STAGE_TRUSS_MAT = new THREE.MeshStandardMaterial({ color: 0xc9ced3, metalness: 0.7, roughness: 0.35 });
+function stageTruss(parent, a, b, size = 0.4) {
+	const dir = new THREE.Vector3().subVectors(b, a);
+	const len = dir.length();
+	if (len < 0.01) return;
+	const t = new THREE.Group();
+	const chordGeom = new THREE.CylinderGeometry(0.03, 0.03, len, 5);
+	[[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([i, j]) => {
+		const ch = new THREE.Mesh(chordGeom, STAGE_TRUSS_MAT);
+		ch.position.set(i * size / 2, len / 2, j * size / 2);
+		t.add(ch);
+	});
+	const n = Math.max(1, Math.round(len / size));
+	const seg = len / n;
+	const diagGeom = new THREE.CylinderGeometry(0.015, 0.015, Math.hypot(size, seg), 4);
+	const ang = Math.atan2(size, seg);
+	for (let k = 0; k < n; k++) {
+		[-1, 1].forEach(sd => {
+			const d1 = new THREE.Mesh(diagGeom, STAGE_TRUSS_MAT);
+			d1.position.set(sd * size / 2, (k + 0.5) * seg, 0);
+			d1.rotation.x = (k % 2 ? 1 : -1) * ang;
+			t.add(d1);
+			const d2 = new THREE.Mesh(diagGeom, STAGE_TRUSS_MAT);
+			d2.position.set(0, (k + 0.5) * seg, sd * size / 2);
+			d2.rotation.z = (k % 2 ? 1 : -1) * ang;
+			t.add(d2);
+		});
+	}
+	t.position.copy(a);
+	t.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+	parent.add(t);
 }
 
 // Food truck con cabina, franja de color, toldo y ventana de venta, en vez

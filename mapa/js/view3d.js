@@ -32,7 +32,10 @@ let terrainRequestId = 0;
 // distancia vertical fija por encima de esa altura (0 para un edificio,
 // la altura del tronco/copa para un árbol).
 let mapFeatureAnchors = [];
-const TERRAIN_GRID_SIZE = 9;
+// 33x33: con el MDT de 5 m del IGN (ver api/elevation.js) da detalle real
+// de taludes y terrazas; con las fuentes globales (~90 m) el proxy consulta
+// 9x9 y lo interpola, así que no se pierde nada.
+const TERRAIN_GRID_SIZE = 33;
 // Sin exagerar: el terreno real (sobre todo a la resolución del dato
 // gratuito que se usa, ~90m por punto) ya trae su propio margen de ruido
 // -pequeñas variaciones que no son relieve real del sitio, solo artefactos
@@ -116,6 +119,11 @@ let terrainPads = [];
 // de alrededor, en metros: un corte a pico (sin transición) se vería como un
 // escalón artificial; con esto se funde suavemente en la pendiente real.
 const TERRAIN_PAD_MARGIN = 1.5;
+// Elementos grandes (carpas, escenarios...): transición más ancha, para que
+// la plataforma no acabe en un corte vertical tipo acantilado.
+function terrainPadMargin(pad) {
+	return Math.max(TERRAIN_PAD_MARGIN, Math.min(10, Math.max(pad.halfLength, pad.halfWidth) * 0.3));
+}
 
 // 1 dentro de la huella, 0 a partir de "margin" fuera de ella, con una
 // transición suave (coseno, no lineal) en medio.
@@ -140,7 +148,7 @@ function computeGroundHeight(vx, vy) {
 	const v = new THREE.Vector3();
 	for (const pad of terrainPads) {
 		v.set(worldX - pad.x, 0, worldZ - pad.z).applyAxisAngle(UP_AXIS, -pad.rotY);
-		const w = terrainPadWeight(v.x, v.z, pad.halfLength, pad.halfWidth, TERRAIN_PAD_MARGIN);
+		const w = terrainPadWeight(v.x, v.z, pad.halfLength, pad.halfWidth, terrainPadMargin(pad));
 		if (w > bestWeight) { bestWeight = w; bestPadY = pad.padY; }
 	}
 	return rawH * (1 - bestWeight) + bestPadY * bestWeight;
@@ -186,6 +194,7 @@ async function fetchTerrainElevation(bbox, planeSize) {
 		if (!res.ok) return null;
 		const data = await res.json();
 		const raw = data.results.map(r => r.elevation);
+		console.info('[3D] Elevación del terreno: ' + (data.source || '?'));
 		if (raw.length !== size * size || raw.some(v => typeof v !== 'number')) return null;
 
 		const mean = raw.reduce((a, b) => a + b, 0) / raw.length;
@@ -733,7 +742,7 @@ function generate3DViewInner(style) {
 	// plataformas niveladas bajo cada elemento (ver computeGroundHeight),
 	// que solo se conocen DESPUÉS de llamar a drawElements: por eso el
 	// suelo se reconstruye otra vez justo después de esa llamada.
-	const groundGeometry = new THREE.PlaneGeometry(map3dPlaneSize, map3dPlaneSize, 48, 48);
+	const groundGeometry = new THREE.PlaneGeometry(map3dPlaneSize, map3dPlaneSize, 96, 96);
 	const groundPos = groundGeometry.attributes.position;
 	for (let i = 0; i < groundPos.count; i++) {
 		groundPos.setZ(i, computeGroundHeight(groundPos.getX(i), groundPos.getY(i)));

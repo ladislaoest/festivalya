@@ -38,6 +38,105 @@ async function queryOpenElevation(locations, signal) {
     return { results: data.results, source: 'open-elevation' };
 }
 
+// --- IGN (España): Modelo Digital del Terreno de 5 m vía WCS ---
+// Mucho más fino que SRTM (~90 m): capta taludes, terrazas y carreteras
+// del recinto. Se pide UN recorte (formato ASCII Grid) que cubre todos los
+// puntos y se interpola aquí cada punto. Fuera de España o si falla,
+// se sigue con las fuentes globales de siempre.
+const IGN_WCS_URL = 'https://servicios.idee.es/wcs-inspire/mdt';
+
+function parseAsciiGrid(text) {
+    const lines = text.split(/\r?\n/);
+    const header = {};
+    let i = 0;
+    for (; i < lines.length; i++) {
+        const m = lines[i].trim().match(/^([A-Za-z_]+)\s+(-?[\d.eE+-]+)$/);
+        if (!m) break;
+        header[m[1].toLowerCase()] = parseFloat(m[2]);
+    }
+    const ncols = header.ncols, nrows = header.nrows;
+    const dx = header.cellsize || header.dx, dy = header.cellsize || header.dy;
+    if (!ncols || !nrows || !dx || !dy) throw new Error('ign: cabecera ASCII inválida');
+    // xll/yll pueden venir como esquina o como centro de celda.
+    const x0 = header.xllcenter !== undefined ? header.xllcenter : header.xllcorner + dx / 2;
+    const y0 = header.yllcenter !== undefined ? header.yllcenter : header.yllcorner + dy / 2;
+    const values = lines.slice(i).join(' ').trim().split(/\s+/).map(Number);
+    if (values.length < ncols * nrows) throw new Error('ign: faltan datos en la rejilla');
+    const nodata = header.nodata_value;
+    return { ncols, nrows, dx, dy, x0, y0, values, nodata };
+}
+
+// Bilineal sobre la rejilla (fila 0 = norte).
+function sampleGrid(g, lon, lat) {
+    const fx = (lon - g.x0) / g.dx;
+    const fyFromBottom = (lat - g.y0) / g.dy;
+    const fy = (g.nrows - 1) - fyFromBottom;
+    const cx = Math.min(g.ncols - 1.001, Math.max(0, fx));
+    const cy = Math.min(g.nrows - 1.001, Math.max(0, fy));
+    const c0 = Math.floor(cx), r0 = Math.floor(cy);
+    const tx = cx - c0, ty = cy - r0;
+    const at = (r, c) => g.values[r * g.ncols + c];
+    const v = [at(r0, c0), at(r0, c0 + 1), at(r0 + 1, c0), at(r0 + 1, c0 + 1)];
+    if (v.some(x => !Number.isFinite(x) || x === g.nodata || x < -1000)) return null;
+    return (v[0] * (1 - tx) + v[1] * tx) * (1 - ty) + (v[2] * (1 - tx) + v[3] * tx) * ty;
+}
+
+async function queryIGN(locations, signal) {
+    const lats = locations.map(l => l.latitude), lons = locations.map(l => l.longitude);
+    let minLat = Math.min(...lats), maxLat = Math.max(...lats);
+    let minLon = Math.min(...lons), maxLon = Math.max(...lons);
+    // Solo España peninsular, Baleares y Canarias (aprox.)
+    const inSpain = (minLat > 35.8 && maxLat < 43.9 && minLon > -9.5 && maxLon < 4.4)
+        || (minLat > 27.5 && maxLat < 29.5 && minLon > -18.3 && maxLon < -13.3);
+    if (!inSpain) throw new Error('ign: fuera de España');
+    const midLat = (minLat + maxLat) / 2;
+    const spanM = Math.max((maxLat - minLat) * 111320, (maxLon - minLon) * 111320 * Math.cos(midLat * Math.PI / 180));
+    // Recintos muy grandes: MDT de 25 m para no pedir un recorte enorme.
+    const coverage = spanM > 2500 ? 'Elevacion4258_25' : 'Elevacion4258_5';
+    const pad = 0.0003; // ~30 m de margen
+    minLat -= pad; maxLat += pad; minLon -= pad; maxLon += pad;
+    const url = `${IGN_WCS_URL}?service=WCS&version=1.0.0&request=GetCoverage&coverage=${coverage}`
+        + `&crs=EPSG:4326&bbox=${minLon},${minLat},${maxLon},${maxLat}&format=application/asc`;
+    const r = await fetch(url, { signal });
+    if (!r.ok) throw new Error(`ign status ${r.status}`);
+    const text = await r.text();
+    const grid = parseAsciiGrid(text);
+    const results = locations.map(l => {
+        const e = sampleGrid(grid, l.longitude, l.latitude);
+        if (e === null) throw new Error('ign: punto sin dato');
+        return { elevation: e };
+    });
+    return { results, source: `ign-${coverage}` };
+}
+
+// Las fuentes globales (SRTM) admiten pocos puntos por petición (Open Topo
+// Data: 100). Si el cliente pide una rejilla NxN mayor, se consulta una
+// rejilla 9x9 y se interpola al tamaño pedido -ese dato es de ~90 m, no
+// pierde nada real-.
+async function queryCoarseOnGrid(locations, queryFn) {
+    const n = locations.length;
+    const size = Math.round(Math.sqrt(n));
+    if (n <= 100 || size * size !== n) return queryFn(locations);
+    const sub = 9;
+    const idx = k => Math.round(k * (size - 1) / (sub - 1));
+    const subLocs = [];
+    for (let j = 0; j < sub; j++) for (let i = 0; i < sub; i++) subLocs.push(locations[idx(j) * size + idx(i)]);
+    const r = await queryFn(subLocs);
+    const sv = r.results.map(x => x.elevation);
+    const results = [];
+    for (let j = 0; j < size; j++) {
+        for (let i = 0; i < size; i++) {
+            const u = i * (sub - 1) / (size - 1), v = j * (sub - 1) / (size - 1);
+            const i0 = Math.min(sub - 2, Math.floor(u)), j0 = Math.min(sub - 2, Math.floor(v));
+            const fu = u - i0, fv = v - j0;
+            const h = (sv[j0 * sub + i0] * (1 - fu) + sv[j0 * sub + i0 + 1] * fu) * (1 - fv)
+                + (sv[(j0 + 1) * sub + i0] * (1 - fu) + sv[(j0 + 1) * sub + i0 + 1] * fu) * fv;
+            results.push({ elevation: h });
+        }
+    }
+    return { results, source: r.source };
+}
+
 // Devuelve el primer resultado válido entre varias fuentes que corren en
 // paralelo, sin esperar a que todas terminen -null si ninguna responde bien
 // dentro del margen de tiempo.
@@ -76,13 +175,28 @@ module.exports = async (req, res) => {
         return;
     }
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8500);
+    // 1º IGN (5 m, solo España). Si no responde o no aplica, las globales.
+    let result = null;
+    const ignController = new AbortController();
+    const ignTimeout = setTimeout(() => ignController.abort(), 6000);
+    try {
+        result = await queryIGN(locations, ignController.signal);
+    } catch (err) {
+        console.warn('[elevation] IGN no disponible:', err.message);
+    }
+    clearTimeout(ignTimeout);
+    if (result) {
+        res.status(200).json(result);
+        return;
+    }
 
-    const result = await raceFirstSuccess([
-        () => queryOpenTopoData(locations, controller.signal),
-        () => queryOpenElevation(locations, controller.signal)
-    ], 8500);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 7000);
+
+    result = await raceFirstSuccess([
+        () => queryCoarseOnGrid(locations, l => queryOpenTopoData(l, controller.signal)),
+        () => queryCoarseOnGrid(locations, l => queryOpenElevation(l, controller.signal))
+    ], 7000);
 
     clearTimeout(timeoutId);
     controller.abort(); // corta la fuente que perdió la carrera, si sigue en marcha

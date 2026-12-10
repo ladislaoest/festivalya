@@ -1,0 +1,5 @@
+{
+  "functions": {
+    "api/elevation.js": { "maxDuration": 20 }
+  }
+}

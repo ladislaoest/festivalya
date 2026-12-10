@@ -95,8 +95,14 @@ async function queryIGN(locations, signal) {
     const coverage = spanM > 2500 ? 'Elevacion4258_25' : 'Elevacion4258_5';
     const pad = 0.0003; // ~30 m de margen
     minLat -= pad; maxLat += pad; minLon -= pad; maxLon += pad;
+    // El servicio exige width/height (sin ellos devuelve una excepción XML
+    // con estado 200): una celda por cada paso de malla, con tope.
+    const res = coverage.endsWith('_5') ? 5 : 25;
+    const cosLat = Math.cos(midLat * Math.PI / 180);
+    const width = Math.max(10, Math.min(500, Math.ceil((maxLon - minLon) * 111320 * cosLat / res)));
+    const height = Math.max(10, Math.min(500, Math.ceil((maxLat - minLat) * 111320 / res)));
     const url = `${IGN_WCS_URL}?service=WCS&version=1.0.0&request=GetCoverage&coverage=${coverage}`
-        + `&crs=EPSG:4326&bbox=${minLon},${minLat},${maxLon},${maxLat}&format=application/asc`;
+        + `&crs=EPSG:4326&bbox=${minLon},${minLat},${maxLon},${maxLat}&width=${width}&height=${height}&format=application/asc`;
     const r = await fetch(url, { signal });
     if (!r.ok) throw new Error(`ign status ${r.status}`);
     const text = await r.text();

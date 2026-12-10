@@ -97,17 +97,19 @@ function groundHeightForFootprint(x, z, length, width, rotationDeg) {
 	const rotY = -((rotationDeg || 0) * Math.PI) / 180; // mismo criterio que el resto de la vista 3D (ver group.rotation.y)
 	const hl = (length || 0) / 2;
 	const hw = (width || 0) / 2;
-	const localPts = hw > 0
-		? [[0, 0], [-hl, -hw], [hl, -hw], [hl, hw], [-hl, hw]]
-		: [[0, 0], [-hl, 0], [hl, 0]];
-	let maxH = -Infinity;
+	// Mediana de una rejilla 5x5 sobre la huella (antes: el punto MÁS
+	// ALTO de las esquinas, que en un elemento grande sobre pendiente
+	// dejaba una meseta elevada con un corte tipo acantilado).
+	const heights = [];
 	const v = new THREE.Vector3();
-	for (const [lx, lz] of localPts) {
-		v.set(lx, 0, lz).applyAxisAngle(UP_AXIS, rotY);
-		const h = getTerrainHeight(x + v.x, -(z + v.z));
-		if (h > maxH) maxH = h;
+	const steps = [-1, -0.5, 0, 0.5, 1];
+	for (const a of steps) {
+		for (const b of (hw > 0 ? steps : [0])) {
+			v.set(a * hl, 0, b * hw).applyAxisAngle(UP_AXIS, rotY);
+			heights.push(getTerrainHeight(x + v.x, -(z + v.z)));
+		}
 	}
-	return maxH;
+	return median(heights);
 }
 
 // Elementos con huella real (ver drawElements) para los que el suelo se
@@ -480,7 +482,29 @@ function load3DIcon(modelPath, position, scene, desiredLength = 1, rotationDeg =
 // qué había fallado. Ahora se atrapa, se registra en consola con detalle, y
 // se muestra un aviso visible en la propia vista en vez de quedar en
 // silencio -así se puede diagnosticar un caso real sin acceso a esos datos.
+// Relieve del terreno: APAGADO por defecto. Con datos de elevación
+// gruesos, o con un elemento grande sobre una pendiente, salían desniveles
+// y cortes que no existen en la realidad. Se activa con el botón "Relieve"
+// y se recuerda en este navegador.
+let terrainReliefEnabled = false;
+try { terrainReliefEnabled = localStorage.getItem('festivalya3dRelief') === '1'; } catch (e) {}
+let last3DStyle = 'minimalista';
+
+function setupReliefButton() {
+	const btn = document.getElementById('relief-3d-btn');
+	if (!btn) return;
+	btn.textContent = terrainReliefEnabled ? '⛰ Relieve: SÍ' : '⛰ Relieve: NO';
+	if (btn.dataset.reliefHandlerBound) return;
+	btn.dataset.reliefHandlerBound = '1';
+	btn.addEventListener('click', () => {
+		terrainReliefEnabled = !terrainReliefEnabled;
+		try { localStorage.setItem('festivalya3dRelief', terrainReliefEnabled ? '1' : '0'); } catch (e) {}
+		generate3DView(last3DStyle);
+	});
+}
+
 function generate3DView(style) {
+	if (style) last3DStyle = style;
 	try {
 		generate3DViewInner(style);
 	} catch (err) {
@@ -513,6 +537,7 @@ function generate3DViewInner(style) {
 	setupElementDragging(canvas);
 	setupTourButton();
 	setupTentInteriorControls();
+	setupReliefButton();
 	hide3DErrorBanner();
 	// La rejilla de elevación real es de la ubicación/tamaño de plano
 	// anteriores: se descarta para no aplicar datos de otro sitio mientras
@@ -834,7 +859,7 @@ function generate3DViewInner(style) {
 	// posición, para que no queden flotando ni hundidos. "myTerrainRequestId"
 	// evita aplicar una respuesta tardía sobre una escena ya regenerada
 	// (p.ej. si el usuario cambió de vista antes de que llegara la red).
-	fetchTerrainElevation(ground.userData, map3dPlaneSize).then(grid => {
+	(terrainReliefEnabled ? fetchTerrainElevation(ground.userData, map3dPlaneSize) : Promise.resolve(null)).then(grid => {
 		if (!grid || myTerrainRequestId !== terrainRequestId) return;
 		terrainElevGrid = grid;
 

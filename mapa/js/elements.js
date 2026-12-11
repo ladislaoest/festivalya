@@ -191,6 +191,8 @@ function toggleLabelsMode() {
             el.labelMarker.addTo(map);
         }
         updateElementShape(el, true);
+        // También los rótulos de la vista 3D (ESCENARIO, CARPA IGLÚ...).
+        if (el._threeLabel) el._threeLabel.visible = showLabels;
     });
 }
 

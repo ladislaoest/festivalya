@@ -1666,6 +1666,8 @@ function drawElements(elements, threeScene) {
         if (obj3d) obj3d.userData.element = element;
         if (label) label.userData.element = element;
         element._threeObj = obj3d || null;
+        // Respeta "OCULTAR TEXTOS" también en 3D.
+        if (label && typeof showLabels !== 'undefined' && !showLabels) label.visible = false;
         element._threeLabel = label || null;
 	  } catch (err) {
 		console.error('[3D] No se pudo crear el elemento', element && element.type, element && element.id, err);
